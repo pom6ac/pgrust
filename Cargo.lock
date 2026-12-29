@@ -6764,6 +6764,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fasttrun"
+version = "0.0.0"
+dependencies = [
+ "catalog_heap",
+ "catalog_namespace",
+ "commands_analyze",
+ "datum",
+ "dfmgr",
+ "mcx",
+ "relation",
+ "types_error",
+ "types_fmgr",
+ "types_nodes",
+ "types_rel",
+ "varlena",
+]
+
+[[package]]
 name = "fd"
 version = "0.0.0"
 dependencies = [
@@ -11579,6 +11597,21 @@ dependencies = [
  "seam_core",
  "types_core",
  "types_error",
+]
+
+[[package]]
+name = "mchar"
+version = "0.0.0"
+dependencies = [
+ "adt_like",
+ "arrayfuncs",
+ "datum",
+ "dfmgr",
+ "mcx",
+ "pqformat",
+ "types_error",
+ "types_fmgr",
+ "varlena",
 ]
 
 [[package]]
@@ -19022,6 +19055,7 @@ dependencies = [
  "executils",
  "explain",
  "extension",
+ "fasttrun",
  "fd",
  "file_fdw",
  "fmgr_core",
@@ -19072,6 +19106,7 @@ dependencies = [
  "lsyscache",
  "ltree",
  "mbutils",
+ "mchar",
  "mcxt_stats",
  "miscinit",
  "moddatetime",

@@ -282,6 +282,8 @@ pub fn init_all_with_transport(transport: Transport) {
     pg_cron::init_seams();
     passwordcheck::init_seams();
     test_oat_hooks::init_seams();
+    mchar::init_seams();
+    fasttrun::init_seams();
     pgvector::init_seams();
     pgvector_hnsw::init_seams();
     bloom::init_seams();

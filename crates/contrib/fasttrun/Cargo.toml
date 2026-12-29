@@ -1,0 +1,19 @@
+[package]
+name = "fasttrun"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+catalog_heap = { path = "../../backend/catalog/catalog_heap" }
+catalog_namespace = { path = "../../backend/catalog/catalog_namespace" }
+commands_analyze = { path = "../../backend/commands/analyze" }
+datum = { path = "../../_support/types/datum" }
+dfmgr = { path = "../../backend/utils/fmgr/dfmgr" }
+mcx = { path = "../../_support/mcx" }
+relation = { path = "../../backend/access/common/relation" }
+types_error = { path = "../../_support/types/types_error" }
+types_fmgr = { path = "../../_support/types/fmgr" }
+types_nodes = { path = "../../_support/types/nodes" }
+types_rel = { path = "../../_support/types/rel" }
+varlena = { path = "../../backend/utils/adt/varlena" }

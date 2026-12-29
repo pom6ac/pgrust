@@ -1,0 +1,4 @@
+comment = 'NULL-safe equality for 1C'
+default_version = '2.0'
+relocatable = true
+trusted = true

@@ -1,0 +1,5 @@
+comment = 'Partial 1C mchar and mvarchar support for empty infobases'
+default_version = '2.2.2'
+module_pathname = '$libdir/mchar'
+relocatable = true
+trusted = true

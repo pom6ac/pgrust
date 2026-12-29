@@ -719,6 +719,8 @@ members = [
     "crates/contrib/passwordcheck",
     "crates/contrib/test_oat_hooks",
     "crates/contrib/exec_hooks",
+    "crates/contrib/mchar",
+    "crates/contrib/fasttrun",
     "crates/contrib/pgvector",
     "crates/contrib/pgvector_hnsw",
     "crates/contrib/bloom",

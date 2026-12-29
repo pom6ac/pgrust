@@ -3991,7 +3991,10 @@ impl<'mcx> Parser<'mcx> {
                 };
                 let lexpr = view.v(1).node();
                 let pat = view.v(pat_i).node().expect("a_expr");
-                let rexpr = if similar {
+                // 1C resolves the pattern helper through search_path so an
+                // extension can supply the overload for its own string type.
+                let rexpr = if similar || escape {
+                    let helper = if similar { "similar_to_escape" } else { "like_escape" };
                     let args = if escape {
                         NodeList::make2(mcx, pat, view.v(pat_i + 2).node().expect("a_expr"))?
                     } else {
@@ -3999,18 +4002,7 @@ impl<'mcx> Parser<'mcx> {
                     };
                     make_func_call(
                         mcx,
-                        system_func_name(mcx, "similar_to_escape")?,
-                        args,
-                        CoercionForm::COERCE_EXPLICIT_CALL,
-                        view.l(2),
-                    )?
-                    .seal()
-                } else if escape {
-                    let args =
-                        NodeList::make2(mcx, pat, view.v(pat_i + 2).node().expect("a_expr"))?;
-                    make_func_call(
-                        mcx,
-                        system_func_name(mcx, "like_escape")?,
+                        NodeList::make1(mcx, Node::mk_string(mcx, helper)?)?,
                         args,
                         CoercionForm::COERCE_EXPLICIT_CALL,
                         view.l(2),

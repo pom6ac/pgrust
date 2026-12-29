@@ -310,6 +310,8 @@ auto_explain = { path = "../../contrib/auto_explain" }
 pg_cron = { path = "../../contrib/pg_cron" }
 passwordcheck = { path = "../../contrib/passwordcheck" }
 test_oat_hooks = { path = "../../contrib/test_oat_hooks" }
+mchar = { path = "../../contrib/mchar" }
+fasttrun = { path = "../../contrib/fasttrun" }
 pgvector = { path = "../../contrib/pgvector" }
 pgvector_hnsw = { path = "../../contrib/pgvector_hnsw" }
 bloom = { path = "../../contrib/bloom" }

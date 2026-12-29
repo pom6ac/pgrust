@@ -1,0 +1,5 @@
+comment = 'Nontransactional truncate for session-local temporary tables'
+default_version = '2.0'
+module_pathname = '$libdir/fasttrun'
+relocatable = true
+trusted = true
