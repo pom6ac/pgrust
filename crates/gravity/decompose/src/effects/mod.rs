@@ -28,6 +28,7 @@ pub use sort::{reads_raising_sort, sort_raises};
 pub use read::agg_quiet;
 pub use read::quiet_collated;
 pub use read::like_image_quiet;
+pub use read::linked_mchar_eq;
 /// A call's input collation is set (or nothing it reads is collatable): the one collation rule every raise-free reading
 /// asks for a call, a ScalarArrayOpExpr or a GREATEST / LEAST ("could not determine which collation" otherwise).
 pub use read::collation_set;

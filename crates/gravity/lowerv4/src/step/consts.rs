@@ -81,6 +81,11 @@ fn needs_of<'p>(node: Node<'p>, outer: Outer<'_, 'p>, catalog: &dyn Catalog<'p>,
             // the element count shapes the words, keyed by its class (V4R-110: gravity_expr konst.rs `list_len`, the keys'
             // reader), never baked; an image it cannot read is keyed by its bytes, and walked here as gravity_expr does
             let count = match crate::step::raw::const_list_len(c) {
+                // Match emit::walk: a walked constant list contributes only the array word.
+                Some(n) if n > gravity_program::cost::expr::MAX_LIST => {
+                    out.list.push_in(Need::Lit(c.consttype, false, arr, out.root));
+                    return true;
+                }
                 Some(n) => n,
                 None => {
                     let mut scratch = [0u8; 256];
@@ -89,10 +94,6 @@ fn needs_of<'p>(node: Node<'p>, outer: Outer<'_, 'p>, catalog: &dyn Catalog<'p>,
                 }
             };
             out.list.push_in(Need::Elems { typ: ef.typ, byval: ef.byval, count, at: arr, root: out.root });
-            // P5-02: a list past MAX_LIST is one more word, the array itself (gravity_expr emit `plan`)
-            if count > gravity_program::cost::expr::MAX_LIST {
-                out.list.push_in(Need::Lit(c.consttype, false, arr, out.root));
-            }
             true
         }
         NodeTag::T_CoerceToDomain => {

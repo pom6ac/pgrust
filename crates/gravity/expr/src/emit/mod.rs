@@ -352,6 +352,11 @@ fn walk(p: &Program<'_>, id: NodeId, out: &mut Plan<'_>) -> PgResult<()> {
                 return Ok(());
             }
             if let ExprNode::Const(c) = &p.nodes[arr.0 as usize] {
+                // Long lists share one cache key regardless of length. Bind only the array that
+                // array_walk reads, or a shorter list will inherit stale element locators.
+                if scalar::walked(p, n) {
+                    return walk(p, arr, out);
+                }
                 let start = out.needs.len() as u32;
                 let mut count = 0;
                 if !c.is_null() {
@@ -366,12 +371,6 @@ fn walk(p: &Program<'_>, id: NodeId, out: &mut Plan<'_>) -> PgResult<()> {
                     }
                 }
                 out.elems.push_in((arr, start, count, c.is_null()));
-                // P5-02: a list past MAX_LIST (one class whatever its length) is also one word, the array itself, after its
-                // elements: a per-code table reads the whole list from it per execution (percode `ConstWord::list`)
-                if count as usize > gravity_program::cost::expr::MAX_LIST {
-                    out.put(arr);
-                    out.needs.push_in(ParamNeed::Const(c.need()));
-                }
             } else {
                 walk(p, arr, out)?;
             }

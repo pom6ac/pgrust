@@ -312,9 +312,19 @@ pub fn body(f: &dyn Facts, funcid: u32) -> Option<u32> {
 /// A call of `funcid` raises on no input of its argument types: a leakproof builtin, or a builtin whose raise-free rule
 /// needs no argument (`types_core::quiet::call`, or initdb's SQL function whose catalog row it knows: `quiet::sql_body`
 /// over `Facts::proc_text`). A user function only as the builtin it runs (`body`: LANGUAGE internal), or (D3082) as the body
-/// PostgreSQL's planner would inline for a call of it (`sql_inline_quiet`), never by its own mark.
+/// PostgreSQL's planner would inline for a call of it (`sql_inline_quiet`), or by a known static extension
+/// implementation, never by its own mark.
 pub fn quiet_call(f: &dyn Facts, funcid: u32) -> bool {
-    body(f, funcid).is_some_and(|b| leakproof(f, b) || types_core::quiet::call(b) || f.proc_text(b, &mut types_core::quiet::sql_body)) || sql_inline_quiet(f, funcid)
+    body(f, funcid).is_some_and(|b| leakproof(f, b) || types_core::quiet::call(b) || f.proc_text(b, &mut types_core::quiet::sql_body))
+        || sql_inline_quiet(f, funcid)
+        || linked_mchar_eq(f, funcid)
+}
+
+/// D1108, D2129: the linked mchar equality trims and folds UTF-16, replacing unpaired
+/// surrogates. It raises on no input. This grants no builtin key or parallel semantics.
+pub fn linked_mchar_eq(f: &dyn Facts, funcid: u32) -> bool {
+    funcid >= FIRST_NORMAL_OID && f.func(funcid).is_some_and(|p| p.strict && p.volatility == Volatility::Immutable)
+        && f.c_varlena_predicate(funcid, "$libdir/mchar", "mvarchar_icase_eq")
 }
 
 /// D3979: a call of `funcid` under input collation `coll` whose raise-free rule reads the collation alone: the builtin

@@ -453,8 +453,8 @@ pub(crate) fn pipe_acts(gx: &Gx<'_, '_>, p: &PipelineNode<'_>, at: usize, depth:
     let a = |n: Node<'_>| acts(gx, n, &subs);
     let src = match &p.source {
         Source::Range { .. } | Source::Const | Source::Breaker { .. } => false,
-        Source::Index { keys, recheck, indexid, .. } => index_acts(gx, *indexid, keys) || keys.iter().any(|x| a(x.value)) || recheck.iter().any(a),
-        Source::Bitmap { plan, recheck, .. } => user_bitmap(gx, plan) || recheck.iter().any(a),
+        Source::Index { keys, recheck, indexid, .. } => (index_acts(gx, *indexid, keys) && !anti_prefix(gx, p)) || keys.iter().any(|x| a(x.value)) || recheck.iter().any(a),
+        Source::Bitmap { plan, recheck, .. } => (user_bitmap(gx, plan) && !anti_prefix(gx, p)) || recheck.iter().any(a),
         Source::Values { lists, .. } => lists.iter().any(a),
         _ => true,
     };
@@ -487,7 +487,8 @@ fn op_acts(gx: &Gx<'_, '_>, o: &Op<'_>, subs: &[i32], at: usize, depth: u8) -> b
         Op::Sort(s) => s.keys.iter().any(|k| k.own_family || user_op(k.opno)),
         Op::Join(JoinDesc::Drain { .. } | JoinDesc::Spool) => false,
         Op::Join(JoinDesc::Build { keys, .. }) => keys.iter().any(a),
-        Op::Join(JoinDesc::Probe { clauses, keys, qual, .. }) => keys.iter().chain(qual.iter()).any(a) || clauses.iter().any(|c| user_clause(gx, c)),
+        Op::Join(JoinDesc::Probe { clauses, keys, qual, jointype, .. }) => keys.iter().any(a)
+            || qual.iter().any(|n| a(n) && !anti_eq(gx, *jointype, n)) || clauses.iter().any(|c| user_clause(gx, c)),
         Op::Join(JoinDesc::Memo { keys, ops, .. }) => keys.iter().any(a) || ops.iter().any(|&x| user_op(x)),
         Op::Join(JoinDesc::Nest { params, inner, qual, facts, .. }) => {
             let param = |p: Node<'_>| p.as_nest_loop_param().is_none_or(|p| a(p.paramval));
@@ -512,6 +513,41 @@ fn op_acts(gx: &Gx<'_, '_>, o: &Op<'_>, subs: &[i32], at: usize, depth: u8) -> b
 }
 
 
+/// D2129: 1C's NOT EXISTS hashes the partition number and checks the remaining
+/// columns by linked mchar equality. Only bare column comparisons have no other calls.
+fn anti_eq(gx: &Gx<'_, '_>, jt: JoinType, n: Node<'_>) -> bool {
+    jt == JoinType::JOIN_RIGHT_ANTI && n.as_op_expr().is_some_and(|o| {
+        o.args.iter().all(|arg| arg.as_var().is_some()) && effects::linked_mchar_eq(gx.facts, o.opfuncid)
+    })
+}
+
+/// A direct btree scan or one bitmap leaf with a single constant key on column one
+/// uses only that family. No skip scan compares the trailing columns. The caller
+/// checks the recheck expressions separately, including on lossy bitmap pages.
+fn anti_prefix(gx: &Gx<'_, '_>, p: &PipelineNode<'_>) -> bool {
+    use gravity_decompose::catalog::Am;
+    let (indexid, keys) = match &p.source {
+        Source::Index { am: Am::Heap, iam: IndexAm::Btree, indexid, keys, .. }
+        | Source::Bitmap { am: Am::Heap, plan: BitmapPlan::Index { iam: IndexAm::Btree, indexid, keys, .. }, .. } => (indexid, keys),
+        _ => return false,
+    };
+    let [k] = &keys[..] else { return false };
+    matches!(p.ops.last(), Some(Op::Join(JoinDesc::Probe { jointype: JoinType::JOIN_RIGHT_ANTI, .. })))
+        && k.col == 1 && k.attno > 0 && k.form == KeyForm::Op && k.value.as_const().is_some()
+        && gx.facts.index_opc(*indexid).col(0) && !user_op(k.opno)
+        && builtin_oper(k.opno).is_some_and(|op| effects::of_call(gx.facts, op.code) == effects::Effects::NONE)
+}
+
+/// D2129: a tail nest's unparameterised inner may become a HashBuild between probe and drain
+/// (nest.eqkey). Reading its btree before the first outer row cannot show under a LIMIT if the
+/// keys are constants, the opclasses and operators are builtin and raise-free (including numeric
+/// equality), and neither can the recheck. The caller still checks the build's ops and end.
+pub(crate) fn still_build_index(gx: &Gx<'_, '_>, p: &PipelineNode<'_>) -> bool {
+    let Source::Index { iam: IndexAm::Btree, indexid, keys, recheck, .. } = &p.source else { return false };
+    !keys.is_empty() && keys.iter().all(|k| k.form == KeyForm::Op && k.value.as_const().is_some())
+        && initdb_index(gx, *indexid, keys) && recheck.iter().all(|n| gx.fx(n).quiet_calm())
+}
+
 /// `quiet`'s source: a heap scan, a Result's one row (its target list is the arm's projection), an index scan whose keys
 /// and recheck are `still`, or a bitmap one over initdb btree indexes with quiet keys and a `still` recheck.
 pub(crate) fn source_still(gx: &Gx<'_, '_>, p: &gravity_decompose::PipelineNode<'_>, still: &dyn Fn(Node<'_>) -> bool) -> bool {
@@ -524,7 +560,7 @@ pub(crate) fn source_still(gx: &Gx<'_, '_>, p: &gravity_decompose::PipelineNode<
         // operator, PG 18's OR clauses on one column), its recheck quiet: a partition's bitmap scan arm (held-out rnd-0186)
         Source::Bitmap { plan, recheck, .. } => {
             let key = |x: &IndexKey<'_>| quiet_key(gx, &IndexKey { form: if x.form == KeyForm::Any { KeyForm::Op } else { x.form }, ..*x }, &|_| false) && still(x.value);
-            bitmap_all(plan, &|i, k, am| am == IndexAm::Btree && initdb_index(gx, i, k) && k.iter().all(key)) && recheck.iter().all(still)
+            (bitmap_all(plan, &|i, k, am| am == IndexAm::Btree && initdb_index(gx, i, k) && k.iter().all(key)) || anti_prefix(gx, p)) && recheck.iter().all(still)
         }
         _ => false,
     }
@@ -541,7 +577,7 @@ fn arm_quiet(gx: &Gx<'_, '_>, q: usize) -> bool {
             Op::Filter(n) | Op::Gate(n) => still(*n),
             Op::Project(l) => l.iter().all(still),
             Op::Append(AppendDesc::Arm { prune, .. }) => prune.as_ref().is_none_or(|d| steps(d, &mut |o| o.exprs.iter().all(still))),
-            Op::Join(JoinDesc::Probe { keys, qual, .. }) => keys.iter().chain(qual.iter()).all(still),
+            Op::Join(JoinDesc::Probe { keys, qual, jointype, .. }) => keys.iter().all(still) && qual.iter().all(|n| still(n) || anti_eq(gx, *jointype, n)),
             _ => false,
         })
 }
@@ -571,7 +607,7 @@ impl Gx<'_, '_> {
     pub(crate) fn user_drain_arms(&self, first: usize, last: usize) -> bool {
         (first..=last).any(|q| {
             let p = &self.pipelines()[q];
-            matches!(&p.source, Source::Index { indexid, keys, .. } if !initdb_index(self, *indexid, keys))
+            matches!(&p.source, Source::Index { indexid, keys, .. } if !initdb_index(self, *indexid, keys) && !anti_prefix(self, p))
                 || p.ops.iter().any(|op| match op {
                     Op::Append(AppendDesc::Arm { prune: Some(d), .. }) => !steps(d, &mut |o| o.cmpfns.iter().all(crate::effects::builtin_fn)),
                     Op::Join(JoinDesc::Probe { clauses, .. }) => clauses.iter().any(|c| user_clause(self, c)),

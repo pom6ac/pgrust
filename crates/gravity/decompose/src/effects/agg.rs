@@ -10,6 +10,11 @@ use crate::catalog::typefacts;
 
 use super::Cx;
 
+/// A scan equality pinning a group member must reject NULL and be independent of call order.
+pub(crate) fn strict_immutable(facts: &dyn crate::catalog::Facts, funcid: u32) -> bool {
+    facts.func(funcid).is_some_and(|f| f.strict && f.volatility == super::Volatility::Immutable)
+}
+
 /// D2249: whether `lists` (a group's target list and HAVING) call code that acts once per group, read by the effects
 /// home (a catalog miss acts). An aggregate call is not read: its arguments and FILTER are `volatile_inputs`' question,
 /// and its transition and final functions run inside its own fold, which the aggregate's form orders (D1323 / D1371).

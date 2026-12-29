@@ -401,6 +401,23 @@ pub(crate) fn lazy<'g>(px: &crate::frame::px::Px<'g, '_>, b: usize, q: usize, j:
         }
         return lazy_group_by(px, b, q, &arms[..], consumed, slot, &[]);
     }
+    // D4051: a fused RIGHT SEMI drain is a second reader, but never starts the build.
+    // Follows puts it after the probe. With no outer row the pending header is zero
+    // (Node::open_pending), so Drain::next_window finds no marked records. Otherwise
+    // the first probe row has already waited for the build and set any match marks.
+    let gx = px.gx;
+    if matches!(gx.pipelines()[q].ops[j], Op::Join(JoinDesc::Probe { jointype: JoinType::JOIN_RIGHT_SEMI, .. })) && nonbuiltin_build(gx, q, j) {
+        let m = gx.pipelines()[q].desc.produces()?;
+        let (d, jd) = crate::ops::hashjoin::drain::lower::drain_of(gx, q, m)?;
+        let drain = &gx.pipelines()[d];
+        if d == gx.graph.root as usize && gx.end_kind(d) == crate::graph::EndKind::Sink
+            && matches!(drain.source, Source::Breaker { slot: s } if s == slot)
+            && matches!(drain.ops[jd], Op::Join(JoinDesc::Drain { jointype: JoinType::JOIN_RIGHT_SEMI, .. }))
+            && gx.drained_arms(q).is_none() && gx.spooled_drain(q).is_none()
+        {
+            return lazy_group_by(px, b, q, &[q, d], consumed, slot, &[]);
+        }
+    }
     lazy_group(px, b, q, consumed, slot, &[])
 }
 

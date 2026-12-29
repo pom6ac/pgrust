@@ -114,15 +114,14 @@ fn one_value_at<'p>(b: &Builder<'p, '_>, child: &Open<'p>, at: usize, c: i16) ->
 /// `pinned_in`'s `peer` operator that stands for the column type's own `=` (`pinned_bytes`): no operator has oid 0.
 const OWN_BYTES_EQ: u32 = 0;
 
-/// Column `c` of collation `coll` pinned by its type's own equality (`Facts::key_eq` `Own`, typesem `eq_form`) when equal
-/// values are equal bytes: the type's image is its bytes untrimmed (typefacts `WordImage::Bytes`, text / varchar / name;
-/// never bpchar's trailing-blank compare) and the collation is deterministic (`Facts::coll` `bytes_eq`: texteq's memcmp,
-/// namecmp's strncmp or varstr_cmp tie-break). The walk is `pinned_peer_at`'s, so every row the consumer folds holds the
+/// Column `c` pinned by its type's own equality when equal values are equal bytes: bytea (no collation), or untrimmed
+/// text / varchar / name under a deterministic collation (`Facts::coll` `bytes_eq`). The walk is `pinned_peer_at`'s,
+/// so every row the consumer folds holds the
 /// one image `pinned_word` answers for the word types. The planner drops such a column from the group keys (its
 /// equivalence class holds the constant: `GROUP BY n.nspname .. WHERE nspname = 'public'`, pg_stat_xact_user_tables),
 /// and a removed SubqueryScan leaves the node no ressortgroupref to key it by (agg `duplicate_keys`).
 pub fn pinned_bytes<'p>(b: &Builder<'p, '_>, child: &Open<'p>, c: i16, coll: u32) -> bool {
-    coll != 0 && b.facts.coll(coll).bytes_eq && pinned_in(b, child, b.graph.pipelines.len(), c, true, Some((OWN_BYTES_EQ, coll)))
+    (coll == 0 || b.facts.coll(coll).bytes_eq) && pinned_in(b, child, b.graph.pipelines.len(), c, true, Some((OWN_BYTES_EQ, coll)))
 }
 
 /// The declaration of breaker `slot` that pipeline `at` reads (`at`: its index in `graph.pipelines`; an open pipeline's
@@ -185,6 +184,11 @@ fn pin_in<'p>(b: &Builder<'p, '_>, child: &Open<'p>, at: usize, c: i16, fixed: b
     let e = relabels(e);
     let (Some(attno), Some(v)) = (scan_attno(b, child, e), e.as_var()) else { return None };
     let ty = v.vartype;
+    // INSERT ... SELECT can lose the grouping refs for a bytea key dropped under WHERE key = Const.
+    // Check the actual scan type after following projections and joins. A missing collation alone proves nothing.
+    if peer == Some((OWN_BYTES_EQ, 0)) && ty != types_core::catalog::BYTEAOID {
+        return None;
+    }
     let value = |n: Node<'p>| {
         let n = relabels(n);
         // D3482: a statement's own parameter (PARAM_EXTERN: a prepared statement's generic plan, a SQL function's

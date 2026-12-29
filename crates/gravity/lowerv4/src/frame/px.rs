@@ -151,6 +151,9 @@ pub mod runs_word {
     /// C1 part 2 (past INC_HANDED): the rows an INCSTREAM cursor reader's last pull asked for (ops/sort/inc_stream.rs
     /// `cursor_pull`)
     pub const INC_ASKED: u8 = 52;
+    /// Previous prefix equality image for a counted incremental sort, retained across run puts.
+    pub const INC_IMAGE_LO: u8 = 53;
+    pub const INC_IMAGE_HI: u8 = 54;
 }
 
 /// A protocol's `site` naming its own pipeline's drafted site, which `Mechs::new` replaces with the site's number.

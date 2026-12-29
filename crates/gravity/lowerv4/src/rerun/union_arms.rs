@@ -1292,7 +1292,7 @@ fn group_arm(gx: &Gx<'_, '_>, p: &PipelineNode<'_>, slot: u8, body: &[Op<'_>], c
     let of = |k: usize| k < n && gx.group_at(k).is_some_and(|h| core::ptr::eq(h, g));
     let readers = (0..n).filter(|&c| ps[c].desc.consumes.iter().any(|&s| gx.life_of(c, s) == Some(LifeId(q as u16)))).count();
     of(q) && !of(q + 1) && readers == 1
-        && still_ops(gx, &ps[q], &ps[q].ops, calm)
+        && (still_ops(gx, &ps[q], &ps[q].ops, calm) || sorted_group_input(gx, q, calm))
         && g.keys.iter().all(|k| calm(k.expr.node()))
         && g.aggs.iter().all(|a| calm(a.node))
         && body.iter().all(|op| match op {
@@ -1300,6 +1300,24 @@ fn group_arm(gx: &Gx<'_, '_>, p: &PipelineNode<'_>, slot: u8, body: &[Op<'_>], c
             Op::Project(l) => l.iter().all(calm),
             _ => false,
         })
+}
+
+/// D1486: a GroupAggregate can keep its key Sort (e.g. equal mvarchar keys can have
+/// different spellings). Rule B drains the arm, including every incremental batch. Its
+/// only reader projects the sorted rows into the group; both the input and the ordering
+/// calls must satisfy rule B. Keep the sort and its choice of the group's first row.
+fn sorted_group_input(gx: &Gx<'_, '_>, q: usize, calm: &dyn Fn(Node<'_>) -> bool) -> bool {
+    let ps = gx.pipelines();
+    let Source::Breaker { slot } = ps[q].source else { return false };
+    let Some(LifeId(s)) = gx.life_of(q, slot).filter(|_| ps[q].desc.consumes[..] == [slot]) else { return false };
+    let s = s as usize;
+    let Some((Op::Sort(d), pre)) = ps.get(s).filter(|_| s < q).and_then(|p| p.ops.split_last()) else { return false };
+    gx.end_kind(s) == EndKind::Breaker(BreakerKind::Sort)
+        && reader(gx, s) == Some(q)
+        && matches!(d.form, SortForm::Runs)
+        && crate::effects::visible::union::calm_order(gx, d)
+        && ps[q].ops.iter().all(|op| matches!(op, Op::Project(l) if l.iter().all(calm)))
+        && still_ops(gx, &ps[s], pre, calm)
 }
 
 /// D3379 (UNION-DRAINED, producerchain_union_copy's `SELECT a + 1 FROM some_tab WHERE a > 0` arm): rule B's arm over a

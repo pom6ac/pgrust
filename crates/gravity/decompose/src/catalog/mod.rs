@@ -959,6 +959,11 @@ pub trait Facts {
     fn builtin_body(&self, _funcid: u32) -> Option<u32> {
         None
     }
+    /// Plain LANGUAGE C scalar predicate with two arguments of the same varlena type,
+    /// the specified library and symbol, and no SECURITY DEFINER or SET wrapper.
+    fn c_varlena_predicate(&self, _funcid: u32, _library: &str, _symbol: &str) -> bool {
+        false
+    }
     /// D3082 (clauses.c `inline_function`, read for effects only): `judge`'s answer over the body PostgreSQL's planner
     /// would substitute for a call of user `LANGUAGE sql` function `funcid` (gravity_fn `keysem::sql_inlined`: the
     /// planner's own parse and gates; its parameters left as PARAM_EXTERN leaves). The call stays the SQL function's.

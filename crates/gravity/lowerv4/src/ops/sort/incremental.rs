@@ -83,6 +83,8 @@ struct IncEnd {
     /// Frame words: the open group's first row in the run; nonzero once a row ordered before the row before it.
     w_start: i32,
     w_disorder: i32,
+    /// A single byte-comparable prefix can tie on the order word alone. See `same_image`.
+    w_image: Option<[i32; 2]>,
     /// The stop a LIMIT over a Unique (group_core-0259) or over a sorted group (the stop road) handed this sort, when armed.
     stop: Option<Batches>,
     /// INCSTREAM (inc_stream.rs): the producer of a stream its lock pipeline pulls, when armed.
@@ -143,7 +145,13 @@ fn make_end<'g, 'p>(px: &mut Px<'g, 'p>, k: usize) -> PgBox<'g, dyn EndMech + 'g
         let tf = &end.shape.cols[key.col as usize].tf;
         tf.base != crate::rep::keylane::NAME && (tf.image.is_word() || !by_prefix && tf.image.is_float())
     });
-    let mut armed = handed.filter(|_| !finishing && serial && pre > 0 && exact);
+    // As in the bounded top, a byte string's equality image distinguishes keys sharing an
+    // order prefix. Only the counted Unique form needs this extra test here.
+    let image = pre == 1 && !exact && !late && !rows && !folds && handed.is_some_and(|(_, groups, _)| !groups) && {
+        let key = &end.shape.keys[0];
+        super::topk_rows::tested_by_image(key, &end.shape.cols[key.col as usize].tf)
+    };
+    let mut armed = handed.filter(|_| !finishing && serial && pre > 0 && (exact || image));
     // the window form's `f = 1` qual (decompose `Stop::one`): its prefix-group count holds for the constant 1 only, and the
     // content key holds the constant as a word, so the armed stop is filed as a literal guard on it: a statement of the key
     // with another constant lowers again (where the stop is not armed the sort reads every row, right for any constant)
@@ -162,6 +170,7 @@ fn make_end<'g, 'p>(px: &mut Px<'g, 'p>, k: usize) -> PgBox<'g, dyn EndMech + 'g
     }
     let mut word = |i: u8| px.frame_word(WordKey::Open { face: Face::Runs, k, j: u64::MAX, i }) as i32 * 8;
     let (w_start, w_disorder) = (word(runs_word::INC_START), word(runs_word::INC_DISORDER)); // HOSTS f01537c4d4b: the one index table
+    let w_image = (image && armed.is_some()).then(|| [word(runs_word::INC_IMAGE_LO), word(runs_word::INC_IMAGE_HI)]);
     let stop = armed.map(|(need, groups, per_group)| Batches {
         need: need.min(i64::MAX as u64) as i64,
         groups,
@@ -209,10 +218,29 @@ fn make_end<'g, 'p>(px: &mut Px<'g, 'p>, k: usize) -> PgBox<'g, dyn EndMech + 'g
     }));
     // INCSTREAM: under a LockRows a LIMIT stops, the producer of a stream (its reader decides the same: inc_stream.rs)
     let stream = if handed.is_none() && !held && inc_stream::exact(&end.shape, pre) { inc_stream::form(px, k).map(|(r, pull)| inc_stream::arm(px, k, r, pull)) } else { None };
-    mcx::pg_box_dyn!(px.mcx(), IncEnd { end, pre, finishing, w_start, w_disorder, stop, stream, top, held, node } => dyn EndMech + 'g)
+    mcx::pg_box_dyn!(px.mcx(), IncEnd { end, pre, finishing, w_start, w_disorder, w_image, stop, stream, top, held, node } => dyn EndMech + 'g)
 }
 
 impl IncEnd {
+    /// Test once per input row, before append can retry a full run. Both the put and the
+    /// within-run boundary refine order ties with this same test. The first row has no comparison.
+    fn same_image(&self, b: &mut FunctionBuilder<'_>, env: &mut Env, row: &RowVals) -> Option<Value> {
+        let slots = self.w_image?;
+        let key = &self.end.shape.keys[0];
+        let col = &self.end.shape.cols[key.col as usize].tf;
+        let mut cx = env.lx(b, self.node);
+        let image = super::topk_rows::prefix_image(&mut cx, self.node, row, key, col);
+        env.memo = cx.memo;
+        let mut same = b.bconst(true);
+        for (off, value) in slots.into_iter().zip(image) {
+            let prev = env.load_word(b, off);
+            let eq = b.icmp(IntCond::Eq, value, prev);
+            same = b.int_bin(IntBinOp::And, same, eq);
+            env.store_word(b, off, value);
+        }
+        Some(same)
+    }
+
     /// Rows `[from, to)` of the run sorted in place when two or more; `l_exit(status)` below zero. Under a stop (`Batches`)
     /// the group's distinct rows too (`incsort_span` counts them as it sorts: `COUNT` in its key word; fewer than two
     /// rows have as many as their rows; one under `Batches::per_group`, whose Unique compares the prefix only), else None.
@@ -384,7 +412,7 @@ impl IncEnd {
     /// stop (`Batches`) the row is counted into PostgreSQL's batches (`carry`, `next`: the walk's, for its end). A stream
     /// that fell back (NEW-43) puts its runs here instead, the row taken off the run first, and stops at the row (`row`'s
     /// carry and cursor: the resume delivers it again), so its reader reads the closed groups' merge before more is read.
-    fn boundary(&self, b: &mut FunctionBuilder<'_>, env: &mut Env, carry: &Carry, row: &RowVals) {
+    fn boundary(&self, b: &mut FunctionBuilder<'_>, env: &mut Env, carry: &Carry, row: &RowVals, same: Option<Value>) {
         let next = row.next;
         let run = self.end.run(b, env);
         let len = b.load_zext(Type::I32, run, 4);
@@ -411,6 +439,7 @@ impl IncEnd {
             less = b.int_bin(IntBinOp::Or, less, both);
             eq = b.int_bin(IntBinOp::And, eq, e);
         }
+        let eq = same.map_or(eq, |v| b.int_bin(IntBinOp::And, eq, v));
         b.cond_br(eq, (l_same, &[]), (l_new, &[]));
         b.switch_to(l_new);
         if self.stop.is_some() || self.stream.is_some() {
@@ -461,6 +490,10 @@ impl EndMech for IncEnd {
         self.end.open_words(w);
         w.declare(OpenWord::open("incremental sort group start", Base::Words, self.w_start, Type::I64, 0));
         w.declare(OpenWord::open("incremental sort disorder", Base::Words, self.w_disorder, Type::I64, 0));
+        if let Some([lo, hi]) = self.w_image {
+            w.declare(OpenWord::open("incremental prefix image low", Base::Words, lo, Type::I64, 0));
+            w.declare(OpenWord::open("incremental prefix image high", Base::Words, hi, Type::I64, 0));
+        }
         if let Some(st) = &self.stop {
             w.declare(OpenWord::open("incremental sort batch rows", Base::Words, st.w_rows, Type::I64, 0));
             w.declare(OpenWord::open("incremental sort batch mode", Base::Words, st.w_mode, Type::I64, 0));
@@ -495,6 +528,7 @@ impl EndMech for IncEnd {
         // it (`Batches::split`: the group stays open in the next run), else the group closed (`Batches::pend`: the row
         // counts it as it opens the next); a row out of prefix order is UNSUPPORTED. D3529: an empty run (a row whose copies
         // its region has no room for) holds no group part to count: it is put as it is, the put handing the row a big run
+        let same = self.same_image(b, env, row);
         let carry = self.end.append(b, env, row, &mut |b, env, pairs| {
             // INCSTREAM (NEW-43): a stream's producer (never under a stop) falls back to this breaker form at a full run
             // (inc_stream.rs `spilled`): the open group sorted and the run put below, the reader then reads their merge
@@ -526,6 +560,7 @@ impl EndMech for IncEnd {
                     b.cond_br(empty, (l_put, &[]), (l_rows, &[]));
                     b.switch_to(l_rows);
                     let (cont, less) = self.after_last(b, run, len, pairs, env.one);
+                    let cont = same.map_or(cont, |v| b.int_bin(IntBinOp::And, cont, v));
                     unsupported_exit(b, env, less);
                     let start = env.load_word(b, self.w_start);
                     let d = self.span(b, env, run, start, len).unwrap_or_else(|| bug(self.node, "a counted stop's span without its count"));
@@ -548,7 +583,7 @@ impl EndMech for IncEnd {
             }
         });
         if self.pre > 0 {
-            self.boundary(b, env, &carry, row);
+            self.boundary(b, env, &carry, row, same);
         }
         if let Some(t) = self.top {
             self.trim(b, env, &t);

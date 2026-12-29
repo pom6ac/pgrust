@@ -503,13 +503,15 @@ const SEMI_LOUD_BUILD: bool = false;
 fn between_still(gx: &Gx<'_, '_>, q: usize) -> bool {
     let p = &gx.pipelines()[q];
     let subs = subplans(&p.ops, gx.mcx);
-    let end = matches!(crate::frame::iface::end_breaker(gx, q), Some(BreakerKind::Materialize | BreakerKind::HashBuild));
+    let end = crate::frame::iface::end_breaker(gx, q);
+    let source = matches!(p.source, Source::Range { .. } | Source::Breaker { .. })
+        || end == Some(BreakerKind::HashBuild) && crate::effects::visible::drain::still_build_index(gx, p);
     let still = |o: &Op<'_>| match o {
         Op::Join(JoinDesc::Spool) => true,
         Op::Join(JoinDesc::Build { keys, .. }) => keys.iter().all(|n| crate::effects::raise_free(gx, n)),
         _ => op_raise_free(gx, o, Some(&subs[..])),
     };
-    end && matches!(p.source, Source::Range { .. } | Source::Breaker { .. }) && !graph_acts(gx, q, 0) && !user_end(gx, q) && p.ops.iter().all(still)
+    matches!(end, Some(BreakerKind::Materialize | BreakerKind::HashBuild)) && source && !graph_acts(gx, q, 0) && !user_end(gx, q) && p.ops.iter().all(still)
 }
 
 /// N5: a write or row lock anywhere, a nest's or nested SubPlan's inner included, but the drain's own row A2a write `own`.

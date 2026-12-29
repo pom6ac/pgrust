@@ -176,8 +176,19 @@ fn fixed_t_len(s: &Shape) -> Option<u64> {
 /// images and equal images are equal keys (rep.varlena.hash's exact image, D247, as WITH TIES compares them), so such a
 /// key's test is exact: the stop reads PostgreSQL's rows, a projection that can raise included. A name keeps its pair (its
 /// image's cell is a fixed 64 bytes, hashed by rep.hosted's arm, not rep.varlena.hash's).
-fn tested_by_image(key: &Key, col: &TypeFacts) -> bool {
+pub(super) fn tested_by_image(key: &Key, col: &TypeFacts) -> bool {
     key.tail != 0 && (key.proc == 0 || key.dflt) && !key.user && key.coll.bytes_eq && col.base != keylane::NAME && keylane::key_tf(col, key).image.is_bytes()
+}
+
+/// Equality only, never order. NULL rows share a constant image (rep.varlena.hash).
+pub(super) fn prefix_image(cx: &mut crate::rep::Lx, node: i32, row: &RowVals, key: &Key, col: &TypeFacts) -> [Value; 2] {
+    let Some(cr) = row.col(key.col as i16 + 1) else { bug(node, "a sort key past the row") };
+    let w = crate::rep::hash_image(cx, cr, &keylane::key_tf(col, key), crate::rep::Scope::Program);
+    if !w.exact {
+        bug(node, "a string prefix key's image that is not exact");
+    }
+    let zero = cx.b.iconst(Type::I64, 0);
+    [w.w[0].unwrap_or(zero), w.w[1].unwrap_or(zero)]
 }
 
 impl<'g> Stop<'g> {
@@ -361,14 +372,7 @@ impl<'g> Stop<'g> {
                 pairs.extend_in(keylane::pairs(&mut cx, node, row, std::slice::from_ref(key), &tfs[..], mcx));
                 continue;
             }
-            // a NULL row's image is a constant (rep.varlena.hash: 0, 0), so NULL rows compare equal to each other
-            let Some(cr) = row.col(key.col as i16 + 1) else { bug(node, "a sort key past the row") };
-            let w = crate::rep::hash_image(&mut cx, cr, &keylane::key_tf(&tfs[key.col as usize], key), crate::rep::Scope::Program);
-            if !w.exact {
-                bug(node, "a string prefix key's image that is not exact");
-            }
-            let zero = cx.b.iconst(Type::I64, 0);
-            pairs.push_in([w.w[0].unwrap_or(zero), w.w[1].unwrap_or(zero)]);
+            pairs.push_in(prefix_image(&mut cx, node, row, key, &tfs[key.col as usize]));
         }
         env.memo = cx.memo;
         pairs

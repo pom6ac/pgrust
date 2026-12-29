@@ -102,6 +102,10 @@ pub fn rewrite<'p>(b: &mut Builder<'p, '_>, a: &'p Agg<'p>, keyed: &[i16], above
             continue;
         }
         let Some(ce) = entry(child, c) else { continue };
+        if kept.contains(&c) && any_value().is_some() && pinned_scan_member(b, a, ce) {
+            rows.push((c, var));
+            continue;
+        }
         let mut sub: ArenaVec<Sub<'p>> = ArenaVec::new_in(b.arena); // alloc: Cold
         sub.extend(tlist.iter().filter(|&t| bare(t)).filter_map(|t| t.as_target_entry().map(|t| (t.resno, ce))));
         match readers_ok(b, a, &sub, &keys, mcx) {
@@ -167,6 +171,29 @@ pub fn rewrite<'p>(b: &mut Builder<'p, '_>, a: &'p Agg<'p>, keyed: &[i16], above
     match nodes_core::mutate_list_dyn(mcx, tlist, &mut m).and_then(|l| l.map(|l| Node::mk_list(mcx, l)).transpose()) {
         Ok(Some(n)) => n.as_list().unwrap_or(tlist),
         _ => tlist,
+    }
+}
+
+/// A scan's strict equality to a constant lets the planner omit a GROUP BY column even when its
+/// images differ (mvarchar 'A' and 'a '). A removed SubqueryScan can erase the grouping refs too.
+/// Keep the first input datum in its arena slot via any_value: no NULL can pass the equality.
+/// Neither key by the bytes (that would split a group) nor substitute the constant for the datum.
+fn pinned_scan_member<'p>(b: &Builder<'p, '_>, a: &'p Agg<'p>, ce: Node<'p>) -> bool {
+    let (Some(scan), Some(v)) = (a.plan.lefttree, ce.as_var()) else { return false };
+    if a.numCols <= 0 || a.aggsplit != AGGSPLIT_SIMPLE || !a.groupingSets.is_nil() || !a.chain.is_nil() || v.varattno <= 0 || v.varlevelsup != 0 {
+        return false;
+    }
+    let pair = |x: Node<'p>, y: Node<'p>| types_nodes::equal(x, ce) && y.as_const().is_some_and(|k| !k.constisnull && k.consttype == v.vartype);
+    let pins = |q: Node<'p>| {
+        let Some(o) = q.as_op_expr().filter(|o| o.args.len() == 2 && o.inputcollid == v.varcollid) else { return false };
+        let (x, y) = (o.args.nth(0), o.args.nth(1));
+        (pair(x, y) || pair(y, x)) && b.facts.op_eq(o.opno) && crate::effects::agg::strict_immutable(b.facts, o.opfuncid)
+    };
+    match scan.node_tag() {
+        NodeTag::T_SeqScan => scan.as_seq_scan().is_some_and(|s| s.scan.plan.qual.iter().any(pins)),
+        NodeTag::T_IndexScan => scan.as_index_scan().is_some_and(|s| s.scan.plan.qual.iter().chain(s.indexqualorig.iter()).any(pins)),
+        NodeTag::T_IndexOnlyScan => scan.as_index_only_scan().is_some_and(|s| s.scan.plan.qual.iter().chain(s.recheckqual.iter()).any(pins)),
+        _ => false,
     }
 }
 

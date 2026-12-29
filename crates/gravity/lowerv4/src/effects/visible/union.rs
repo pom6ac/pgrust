@@ -15,6 +15,23 @@ use types_nodes::Node;
 use super::nestloop::quiet_in;
 use crate::graph::Gx;
 
+/// Rule B drains the arm. An ordering call may raise, but cannot act. Check
+/// the family's support functions too, even for the type's default order.
+pub(crate) fn calm_order(gx: &Gx<'_, '_>, sort: &gravity_decompose::ops::shared::sort::SortDesc<'_>) -> bool {
+    // Incremental Sort also tests prefix equality between batches. Keep that
+    // extra call on built-in keys, independently of the suffix comparator.
+    let prefix = sort.keys.iter().take(sort.presorted as usize).all(|k| {
+        k.resno > 0 && k.resno as usize <= sort.tlist.len()
+            && !gx.fx(sort.tlist.nth(k.resno as usize - 1)).user_typed()
+    });
+    prefix && sort.keys.iter().all(|k| {
+        !k.per_row && !k.own_family && gx.facts.op_calls(k.opno).is_some_and(|calls| {
+            matches!(calls.order, Some([_, cmp]) if cmp != 0)
+                && calls.each().all(|f| !gravity_decompose::effects::of_call(gx.facts, f).acts)
+        })
+    })
+}
+
 /// D1486: `n` may raise, but nothing else it does shows wherever it runs (where PostgreSQL raises one error and Gravity
 /// another, both answers are an error, and which error is not part of the answer): every call a builtin that is not
 /// VOLATILE (`effects::user_fn`, `effects::volatile`) and emits no NOTICE (`effects::may_notice`), no value of a user type

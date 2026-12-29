@@ -522,6 +522,26 @@ impl Facts for RelcacheFacts<'_> {
         gravity_fn::typesem::keysem::body(self.mcx, funcid as Oid).ok().flatten().map(|b| b as u32)
     }
 
+    // Identify the actual implementation by probin/prosrc, independent of proname and search_path.
+    fn c_varlena_predicate(&self, funcid: u32, library: &str, symbol: &str) -> bool {
+        use syscache_seams::{lookup_pg_proc_probin as bin, lookup_pg_proc_prosrc as src, lookup_pg_proc_shape as shape, lookup_pg_proc_signature as sig};
+        let id = funcid as Oid;
+        if !(shape::is_installed() && bin::is_installed() && src::is_installed() && sig::is_installed()) {
+            return false;
+        }
+        let Ok(Some(p)) = shape::call(id) else { return false };
+        if p.prolang != fmgr_core::C_LANGUAGE_ID || p.prokind != b'f' as i8 || p.proretset || p.prosecdef
+            || !p.proconfig_isnull || p.pronargs != 2 || p.prorettype != types_core::catalog::BOOLOID {
+            return false;
+        }
+        if !matches!(bin::call(self.mcx, id), Ok(Some(s)) if s.as_str() == library)
+            || !matches!(src::call(self.mcx, id), Ok(Some(s)) if s.as_str() == symbol) {
+            return false;
+        }
+        let Ok(Some((_, args))) = sig::call(self.mcx, id) else { return false };
+        args.len() == 2 && args[0] == args[1] && self.type_row(args[0] as u32).is_some_and(|t| t.typlen == -1 && !t.byval)
+    }
+
     /// D3082: `keysem::sql_inlined`, a user `LANGUAGE sql` function's body as the planner's `inline_function` would
     /// substitute it, judged (a failed read or inline answers false).
     fn sql_inlined(&self, funcid: u32, judge: &mut dyn FnMut(types_nodes::Node<'_>) -> bool) -> bool {
