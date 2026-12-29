@@ -2207,10 +2207,27 @@ fn c_reference_vectors() {
     let expected: Vec<&str> = include_str!("../cgram_expected.txt").split('\0').collect();
     assert_eq!(corpus.len(), expected.len(), "corpus/vector count");
     let mut failures = Vec::new();
-    for (stmt, want) in corpus.iter().zip(expected.iter()) {
+    for (&stmt, &want) in corpus.iter().zip(expected.iter()) {
         if stmt.is_empty() && want.is_empty() {
             continue;
         }
+        // 1C 18.6, 0001-1C_FULL.patch:25966-26037 (src/backend/parser/gram.y):
+        // resolve pattern helpers via search_path. Keep the C vectors intact
+        // and change only the expected RHS function name in these four trees.
+        let adjusted;
+        let want = match stmt {
+            "SELECT a LIKE 'x!%' ESCAPE '!' FROM t"
+            | "SELECT a NOT LIKE 'x!%' ESCAPE '!' FROM t"
+            | "SELECT a ILIKE 'x!%' ESCAPE '!' FROM t"
+            | "SELECT a NOT ILIKE 'x!%' ESCAPE '!' FROM t" => {
+                let qualified = r#":rexpr {FUNCCALL :funcname ("pg_catalog" "like_escape")"#;
+                let unqualified = r#":rexpr {FUNCCALL :funcname ("like_escape")"#;
+                assert_eq!(want.matches(qualified).count(), 1, "{stmt}");
+                adjusted = want.replacen(qualified, unqualified, 1);
+                adjusted.as_str()
+            }
+            _ => want,
+        };
         let got = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(stmt))) {
             Ok(g) => g,
             Err(e) => {
@@ -2223,8 +2240,10 @@ fn c_reference_vectors() {
                 continue;
             }
         };
-        if got != *want {
-            failures.push(format!("stmt {stmt:?}\n  C:    {want}\n  rust: {got}"));
+        if got != want {
+            failures.push(format!(
+                "stmt {stmt:?}\n  expected: {want}\n  rust:     {got}"
+            ));
         }
     }
     assert!(

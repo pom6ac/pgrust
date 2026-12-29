@@ -1327,6 +1327,31 @@ fn assert_system_func<'a>(f: &types_nodes::FuncCall<'a>, name: &str, nargs: usiz
 }
 
 #[test]
+fn similar_to_resolves_helper_via_search_path() {
+    // The C corpus covers LIKE and ILIKE but has no SIMILAR TO vectors.
+    for (sql, nargs) in [
+        ("SELECT a SIMILAR TO 'x%'", 1),
+        ("SELECT a NOT SIMILAR TO 'x%'", 1),
+        ("SELECT a SIMILAR TO 'x!%' ESCAPE '!'", 2),
+        ("SELECT a NOT SIMILAR TO 'x!%' ESCAPE '!'", 2),
+    ] {
+        let list = parse(sql);
+        let expr = target_expr(&list).as_a_expr().expect("A_Expr");
+        let f = expr
+            .rexpr
+            .expect("pattern")
+            .as_func_call()
+            .expect("FuncCall");
+        assert_eq!(f.funcname.len(), 1, "{sql}");
+        assert_eq!(
+            f.funcname.nth(0).as_string().unwrap().sval,
+            "similar_to_escape"
+        );
+        assert_eq!(f.args.len(), nargs, "{sql}");
+    }
+}
+
+#[test]
 fn at_time_zone_and_at_local() {
     let list = parse("SELECT x AT TIME ZONE 'UTC';");
     let f = target_expr(&list).as_func_call().expect("FuncCall");

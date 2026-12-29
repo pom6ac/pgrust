@@ -3994,7 +3994,11 @@ impl<'mcx> Parser<'mcx> {
                 // 1C resolves the pattern helper through search_path so an
                 // extension can supply the overload for its own string type.
                 let rexpr = if similar || escape {
-                    let helper = if similar { "similar_to_escape" } else { "like_escape" };
+                    let helper = if similar {
+                        "similar_to_escape"
+                    } else {
+                        "like_escape"
+                    };
                     let args = if escape {
                         NodeList::make2(mcx, pat, view.v(pat_i + 2).node().expect("a_expr"))?
                     } else {
